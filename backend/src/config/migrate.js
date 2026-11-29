@@ -272,15 +272,19 @@ await pool.query(`
     user_id INT NOT NULL,
     role ENUM('user', 'assistant') NOT NULL,
     content TEXT NOT NULL,
+    payload JSON NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-
     INDEX idx_chat_user_time (user_id, id),
     CONSTRAINT fk_chat_user
-      FOREIGN KEY (user_id) REFERENCES users(id)
-      ON DELETE CASCADE
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   )
 `);
-console.log('Chat messages table created/checked.');
+
+// if you already created the table without payload:
+const [chatCols] = await pool.query('SHOW COLUMNS FROM chat_messages');
+if (!chatCols.some(c => c.Field === 'payload')) {
+  await pool.query('ALTER TABLE chat_messages ADD COLUMN payload JSON NULL');
+}
 
     console.log('Reminder logs table created/checked.');
 

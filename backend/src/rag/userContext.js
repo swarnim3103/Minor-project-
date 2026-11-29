@@ -1,4 +1,4 @@
-const pool = require('../db');
+const pool = require('../config/db');
 
 async function getUserContext(userId) {
   const [[user]] = await pool.query(

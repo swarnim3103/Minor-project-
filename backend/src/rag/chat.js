@@ -4,17 +4,13 @@ const { buildMedicalPrompt } = require("./prompt");
 const { generateAnswer } = require("./gemini");
 const { generateVerification } = require("./groq");
 const { verifyAnswers } = require("./consensus");
-const pool = require("../db");
 const { getUserContext } = require("./userContext");
-const { buildMedicalPrompt } = require("./prompt");
-const userId = req.user.id;
+const pool = require("../config/db");
+
 const CONSENSUS_THRESHOLD = Number(
   process.env.CONSENSUS_THRESHOLD || 0.55
 );
-await pool.query(
-  'INSERT INTO chat_messages (user_id, role, content) VALUES (?, "user", ?)',
-  [userId, question]
-);
+
 function isGreeting(message) {
   const greetings = [
     "hi",
@@ -48,6 +44,7 @@ function parseGeminiResponse(answer) {
       title: "Medicine Information",
       summary: answer,
       standaloneAvailable: false,
+      personalNote: "",
       medicines: [],
       warning:
         "Please consult a qualified doctor or pharmacist for medicine-specific advice."
@@ -158,19 +155,93 @@ Return ONLY the JSON object.
 `;
 }
 
-async function chat({
-  message,
-  history = []
-}) {
-  if (!message || !message.trim()) {
-    throw new Error("Message is required.");
+// --------------------------------------------------
+// CHAT HISTORY (MySQL)
+// --------------------------------------------------
+
+// Last N messages as { role, content }, oldest first.
+// Used as conversation context for the model.
+async function loadRecentHistory(userId, limit = 6) {
+  const [rows] = await pool.query(
+    `SELECT role, content FROM chat_messages
+     WHERE user_id = ?
+     ORDER BY id DESC
+     LIMIT ?`,
+    [userId, limit]
+  );
+
+  return rows.reverse();
+}
+
+// Saves one full exchange. The assistant's plain-text summary
+// goes in `content` (used for prompts), the full JSON in `payload`
+// (used by the UI to redraw the answer cards after a reload).
+async function saveExchange(userId, userMessage, result) {
+  try {
+    await pool.query(
+      `INSERT INTO chat_messages (user_id, role, content, payload)
+       VALUES (?, 'user', ?, NULL)`,
+      [userId, userMessage]
+    );
+
+    await pool.query(
+      `INSERT INTO chat_messages (user_id, role, content, payload)
+       VALUES (?, 'assistant', ?, ?)`,
+      [
+        userId,
+        result.answer.summary || "",
+        JSON.stringify(result)
+      ]
+    );
+  } catch (error) {
+    // Never fail the user's answer because saving failed
+    console.error("Failed to save chat history:", error.message);
   }
+}
 
-  const userMessage = message.trim();
+// For GET /chat/history (page reload)
+async function getChatHistory(userId, limit = 50) {
+  const [rows] = await pool.query(
+    `SELECT id, role, content, payload, created_at
+     FROM chat_messages
+     WHERE user_id = ?
+     ORDER BY id DESC
+     LIMIT ?`,
+    [userId, limit]
+  );
 
-  // --------------------------------------------------
+  return rows.reverse().map((row) => {
+    let payload = row.payload;
+
+    // mysql2 returns JSON columns parsed; MariaDB returns a string
+    if (typeof payload === "string") {
+      try {
+        payload = JSON.parse(payload);
+      } catch {
+        payload = null;
+      }
+    }
+
+    return {
+      id: row.id,
+      role: row.role,
+      content: row.content,
+      result: payload, // full { answer, sources, verified, ... } or null
+      createdAt: row.created_at
+    };
+  });
+}
+
+// --------------------------------------------------
+// CORE PIPELINE (unchanged logic, plus userContext)
+// --------------------------------------------------
+
+async function answerQuestion({
+  userMessage,
+  history,
+  userContext
+}) {
   // STEP 1: GREETING
-  // --------------------------------------------------
 
   if (isGreeting(userMessage)) {
     return {
@@ -179,6 +250,7 @@ async function chat({
         summary:
           "Hello! I can help you understand information about medicines, including their uses and commonly reported side effects.",
         standaloneAvailable: false,
+        personalNote: "",
         medicines: [],
         warning:
           "This information is educational and should not replace professional medical advice."
@@ -194,23 +266,16 @@ async function chat({
     };
   }
 
-  // --------------------------------------------------
   // STEP 2: RESOLVE CONVERSATIONAL CONTEXT
-  // --------------------------------------------------
 
   const resolvedQuestion = await resolveQuery(
     userMessage,
     history
   );
 
-  console.log(
-    "Resolved question:",
-    resolvedQuestion
-  );
+  console.log("Resolved question:", resolvedQuestion);
 
-  // --------------------------------------------------
   // STEP 3: RETRIEVE MEDICINES
-  // --------------------------------------------------
 
   const retrievedMedicines = retrieveMedicines(
     resolvedQuestion,
@@ -229,11 +294,11 @@ async function chat({
     }
   );
 
-  // --------------------------------------------------
   // STEP 4: NO RELEVANT MEDICINE FOUND
-  // --------------------------------------------------
+  // (skipped when we have the user's records, so questions like
+  // "what medicines am I taking?" can still be answered)
 
-  if (!retrievedMedicines.length) {
+  if (!retrievedMedicines.length && !userContext) {
     return {
       answer: {
         title: "Medicine Information",
@@ -242,6 +307,8 @@ async function chat({
           "I could not find enough relevant medicine information in the available database to answer this question reliably.",
 
         standaloneAvailable: false,
+
+        personalNote: "",
 
         medicines: [],
 
@@ -259,62 +326,44 @@ async function chat({
     };
   }
 
-  // --------------------------------------------------
   // STEP 5: BUILD GROUNDED GEMINI PROMPT
-  // --------------------------------------------------
 
   const prompt = buildMedicalPrompt({
     question: resolvedQuestion,
     retrievedMedicines,
-    conversationHistory: history
+    conversationHistory: history,
+    userContext
   });
 
-  // --------------------------------------------------
   // STEP 6: GEMINI PRIMARY ANSWER
-  // --------------------------------------------------
 
-  const geminiRawAnswer =
-    await generateAnswer(prompt);
+  const geminiRawAnswer = await generateAnswer(prompt);
 
   if (!geminiRawAnswer) {
-    throw new Error(
-      "Gemini returned an empty answer."
-    );
+    throw new Error("Gemini returned an empty answer.");
   }
 
-  console.log(
-    "Gemini answer generated."
-  );
+  console.log("Gemini answer generated.");
 
-  // Convert Gemini JSON string into JavaScript object
-  const geminiData =
-    parseGeminiResponse(geminiRawAnswer);
+  const geminiData = parseGeminiResponse(geminiRawAnswer);
 
-  // --------------------------------------------------
   // STEP 7: GROQ INDEPENDENT VERIFICATION
-  // --------------------------------------------------
+  // (Groq only sees the medicine database, never the user's records)
 
-  const verificationPrompt =
-    buildVerificationPrompt({
-      question: resolvedQuestion,
-      retrievedMedicines
-    });
+  const verificationPrompt = buildVerificationPrompt({
+    question: resolvedQuestion,
+    retrievedMedicines
+  });
 
   let groqData = null;
 
   try {
     const groqRawAnswer =
-      await generateVerification(
-        verificationPrompt
-      );
+      await generateVerification(verificationPrompt);
 
     if (groqRawAnswer) {
-      console.log(
-        "Groq verification answer generated."
-      );
-
-      groqData =
-        parseGeminiResponse(groqRawAnswer);
+      console.log("Groq verification answer generated.");
+      groqData = parseGeminiResponse(groqRawAnswer);
     }
   } catch (error) {
     console.error(
@@ -323,48 +372,36 @@ async function chat({
     );
   }
 
-  // --------------------------------------------------
   // STEP 8: JACCARD CONSENSUS
-  // --------------------------------------------------
 
   let verified = false;
   let similarity = 0;
 
   if (groqData) {
-    const verification =
-      verifyAnswers(
-        JSON.stringify(geminiData),
-        JSON.stringify(groqData),
-        CONSENSUS_THRESHOLD
-      );
+    // Groq has no personal data, so compare without personalNote
+    const { personalNote, ...geminiForComparison } = geminiData;
+
+    const verification = verifyAnswers(
+      JSON.stringify(geminiForComparison),
+      JSON.stringify(groqData),
+      CONSENSUS_THRESHOLD
+    );
 
     verified = verification.verified;
     similarity = verification.similarity;
 
     console.log(
-      `Gemini/Groq similarity: ${similarity.toFixed(
-        3
-      )}`
+      `Gemini/Groq similarity: ${similarity.toFixed(3)}`
     );
   }
 
-  // --------------------------------------------------
   // STEP 9: RETURN GEMINI ANSWER
-  // --------------------------------------------------
-  //
-  // TEMPORARY BEHAVIOUR:
-  // We calculate Jaccard similarity but do not
-  // block the Gemini answer when similarity is low.
-  //
-  // Gemini remains the PRIMARY model.
-  // --------------------------------------------------
+  // Similarity is calculated but does not block the answer.
 
   return {
     answer: geminiData,
 
-    sources: buildSources(
-      retrievedMedicines
-    ),
+    sources: buildSources(retrievedMedicines),
 
     verified,
 
@@ -375,33 +412,66 @@ async function chat({
 }
 
 // --------------------------------------------------
+// PUBLIC ENTRY POINT
+// --------------------------------------------------
+
+async function chat({ message, userId }) {
+  if (!message || !message.trim()) {
+    throw new Error("Message is required.");
+  }
+
+  if (!userId) {
+    throw new Error("User is required.");
+  }
+
+  const userMessage = message.trim();
+
+  // Load history BEFORE saving the new message,
+  // so the current question is not duplicated in it.
+  const history = await loadRecentHistory(userId, 6);
+
+  let userContext = null;
+
+  try {
+    userContext = await getUserContext(userId);
+  } catch (error) {
+    // Bot still works without personal data
+    console.error("Failed to load user context:", error.message);
+  }
+
+  const result = await answerQuestion({
+    userMessage,
+    history,
+    userContext
+  });
+
+  await saveExchange(userId, userMessage, result);
+
+  return result;
+}
+
+// --------------------------------------------------
 // BUILD FRONTEND SOURCES
 // --------------------------------------------------
 
-function buildSources(
-  retrievedMedicines
-) {
+function buildSources(retrievedMedicines) {
   return retrievedMedicines.map(
     ({ medicine, score }) => ({
       medicine:
-        medicine["Medicine Name"] ||
-        "Unknown medicine",
+        medicine["Medicine Name"] || "Unknown medicine",
 
-      topic:
-        "Medicine Information",
+      topic: "Medicine Information",
 
-      source:
-        "MedCare Medicine Dataset",
+      source: "MedCare Medicine Dataset",
 
-      source_url:
-        "",
+      source_url: "",
 
-      similarity:
-        Number(score.toFixed(3))
+      similarity: Number(score.toFixed(3))
     })
   );
 }
 
 module.exports = {
-  chat
+  chat,
+  getChatHistory
 };
