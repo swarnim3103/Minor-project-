@@ -183,10 +183,13 @@ profile_picture_public_id VARCHAR(255) DEFAULT NULL
           REFERENCES users(id)
           ON DELETE CASCADE
       )
-          ALTER TABLE prescriptions
-  ADD COLUMN summary_edited TINYINT(1) NOT NULL DEFAULT 0
-  AFTER ai_summary_status;
     `);
+        if (!prescriptionColumns.some(c => c.Field === 'summary_edited')) {
+      await pool.query(`
+        ALTER TABLE prescriptions
+        ADD COLUMN summary_edited TINYINT(1) NOT NULL DEFAULT 0
+      `);
+    }
 
     console.log('Prescriptions table created/checked.');
 
