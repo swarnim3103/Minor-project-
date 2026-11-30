@@ -173,7 +173,6 @@ profile_picture_public_id VARCHAR(255) DEFAULT NULL
         doctor_name VARCHAR(150),
         ai_summary TEXT DEFAULT NULL,
         ai_summary_status ENUM('completed', 'failed') DEFAULT NULL,
-        summary_edited TINYINT(1) NOT NULL DEFAULT 0,
         prescription_date DATE,
         prescription_type ENUM('online', 'scanned_physical', 'handwritten_scanned') DEFAULT 'scanned_physical',
         original_filename VARCHAR(255),
@@ -184,6 +183,9 @@ profile_picture_public_id VARCHAR(255) DEFAULT NULL
           REFERENCES users(id)
           ON DELETE CASCADE
       )
+          ALTER TABLE prescriptions
+  ADD COLUMN summary_edited TINYINT(1) NOT NULL DEFAULT 0
+  AFTER ai_summary_status;
     `);
 
     console.log('Prescriptions table created/checked.');
