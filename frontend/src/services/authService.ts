@@ -282,12 +282,19 @@ export async function addMedicine(
 }
 
 
+
 export interface MedicineSuggestion {
   id: number;
-  source_id: number;
   name: string;
   short_composition1: string | null;
   short_composition2: string | null;
+  uses: string | null;
+  side_effects: string | null;
+  image_url: string | null;
+  manufacturer: string | null;
+  excellent_review: number | null;
+  average_review: number | null;
+  poor_review: number | null;
 }
 
 

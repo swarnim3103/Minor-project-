@@ -301,6 +301,7 @@ async function deleteMedicine(req, res) {
 
 // Search medicine catalogue for autocomplete
 
+
 const searchMedicineCatalogue = async (req, res) => {
   try {
     const query = req.query.q?.trim();
@@ -314,20 +315,32 @@ const searchMedicineCatalogue = async (req, res) => {
     const [rows] = await db.execute(
       `SELECT
          id,
-         source_id,
-         name,
-         short_composition1,
-         short_composition2
+         medicine_name AS name,
+         composition AS short_composition1,
+         NULL AS short_composition2,
+         uses,
+         side_effects,
+         image_url,
+         manufacturer,
+         excellent_review,
+         average_review,
+         poor_review
        FROM medicine_catalogue_v2
-       WHERE name LIKE ?
-          OR short_composition1 LIKE ?
-          OR short_composition2 LIKE ?
-       ORDER BY name ASC
+       WHERE medicine_name LIKE ?
+          OR composition LIKE ?
+       ORDER BY
+         medicine_name LIKE ? DESC,
+         medicine_name ASC
        LIMIT 10`,
-      [searchTerm, searchTerm, searchTerm]
+      [
+        searchTerm,
+        searchTerm,
+        `${query}%`
+      ]
     );
 
     return res.json(rows);
+
   } catch (error) {
     console.error("Medicine catalogue search error:", error);
 
