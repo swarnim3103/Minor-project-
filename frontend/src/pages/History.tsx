@@ -51,7 +51,6 @@ function History() {
     <div>
       <div className="page-header">
         <div>
-          <h2>History & Reports</h2>
           <p>Track your adherence over time and review past doses.</p>
         </div>
       </div>
