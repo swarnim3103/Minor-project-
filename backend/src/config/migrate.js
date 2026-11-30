@@ -184,6 +184,10 @@ profile_picture_public_id VARCHAR(255) DEFAULT NULL
           ON DELETE CASCADE
       )
     `);
+       const [prescriptionColumns] = await pool.query(
+      'SHOW COLUMNS FROM prescriptions'
+    );
+
         if (!prescriptionColumns.some(c => c.Field === 'summary_edited')) {
       await pool.query(`
         ALTER TABLE prescriptions
