@@ -52,6 +52,128 @@ function parseGeminiResponse(answer) {
   }
 }
 
+
+function buildRAGFallbackAnswer(
+  question,
+  retrievedMedicines,
+  userContext
+) {
+  const personalMedicines = userContext?.medicines || [];
+  const prescriptions = userContext?.prescriptions || [];
+
+  const asksAboutPersonalRecords =
+    /\b(my medicines|my medication|my prescriptions|my prescription|what am i taking|what medicines am i taking|medicines am i taking|my current medicines)\b/i.test(question);
+
+  const queryTerms = question
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter(word => word.length > 3 && ![
+      "tell", "about", "what", "which", "does",
+      "have", "with", "from", "uses", "side",
+      "effects", "medicine"
+    ].includes(word));
+
+  // Identify personal medicines relevant to the question.
+  const matchingPersonalMedicines = personalMedicines.filter(m =>
+    queryTerms.some(term =>
+      String(m.name || "").toLowerCase().includes(term)
+    )
+  );
+
+  // Personal medicine information must come from the user's records.
+  const personalNote = matchingPersonalMedicines.length
+    ? "Your account lists: " +
+      matchingPersonalMedicines.map(m =>
+        `${m.name} (recorded dosage: ${m.dosage || "not available"}, frequency: ${m.frequency || "not available"})`
+      ).join("; ") +
+      ". These are records in your account, not confirmation that you are currently taking them."
+    : "";
+
+  // Questions specifically about the user's own medicines.
+  if (asksAboutPersonalRecords) {
+    const medicineSummary = personalMedicines.length
+      ? personalMedicines.map(m =>
+          `${m.name} — Dosage: ${m.dosage || "Not recorded"}, Frequency: ${m.frequency || "Not recorded"}, Instructions: ${m.instructions || "Not recorded"}`
+        ).join("\n")
+      : "No active medicines are currently recorded in your account.";
+
+    const prescriptionSummary = prescriptions.length
+      ? prescriptions.map(r =>
+          `Prescription date: ${
+            r.prescription_date
+              ? new Date(r.prescription_date).toISOString().slice(0, 10)
+              : "Unknown"
+          }, Doctor: ${r.doctor_name || "Unknown"}, Summary: ${
+            r.ai_summary || "No summary available"
+          }`
+        ).join("\n")
+      : "No completed prescription summaries are available.";
+
+    return {
+      answer: {
+        title: "Your Medication Records",
+        summary:
+          `${medicineSummary}\n\nPrescription records:\n${prescriptionSummary}`,
+        standaloneAvailable: false,
+        personalNote: "This information is taken from your MedCare account.",
+        medicines: [],
+        warning:
+          "These are recorded prescription and medicine details. Please confirm your current treatment with your doctor or pharmacist."
+      },
+      sources: [],
+      verified: false,
+      similarity: 0,
+      retrievedQuestion: question,
+      fallback: true
+    };
+  }
+
+  // General medicine information from RAG.
+  const medicines = (retrievedMedicines || []).map(({ medicine }) => ({
+    name: medicine["Medicine Name"] || "Unknown medicine",
+    composition:
+      medicine["Composition"] || "Not available in dataset",
+    uses:
+      medicine["Uses"] || "Not available in dataset",
+    sideEffects: medicine["Side_effects"]
+      ? String(medicine["Side_effects"])
+          .split(/[,;]/)
+          .map(item => item.trim())
+          .filter(Boolean)
+      : []
+  }));
+
+  const standaloneAvailable = medicines.some(m => {
+    const name = m.name.toLowerCase();
+
+    return queryTerms.some(term => name.includes(term)) &&
+      !name.includes("+");
+  });
+
+  const summary = medicines.length
+    ? "Gemini is temporarily unavailable. The following information is retrieved directly from the MedCare medicine database."
+    : "Gemini is unavailable, and the MedCare database did not provide sufficient relevant information to answer reliably.";
+
+  return {
+    answer: {
+      title: "Medicine Information",
+      summary,
+      standaloneAvailable,
+      personalNote,
+      medicines,
+      warning:
+        "This is educational information from the MedCare database. It does not replace professional medical advice."
+    },
+    sources: buildSources(retrievedMedicines || []),
+    verified: false,
+    similarity: 0,
+    retrievedQuestion: question,
+    fallback: true
+  };
+}
+
+
 function buildVerificationPrompt({
   question,
   retrievedMedicines
@@ -337,7 +459,13 @@ async function answerQuestion({
 
   // STEP 6: GEMINI PRIMARY ANSWER
 
-  const geminiRawAnswer = await generateAnswer(prompt);
+
+// STEP 6: GEMINI PRIMARY ANSWER WITH RAG FALLBACK
+
+let geminiRawAnswer;
+
+try {
+  geminiRawAnswer = await generateAnswer(prompt, 8000);
 
   if (!geminiRawAnswer) {
     throw new Error("Gemini returned an empty answer.");
@@ -345,7 +473,21 @@ async function answerQuestion({
 
   console.log("Gemini answer generated.");
 
-  const geminiData = parseGeminiResponse(geminiRawAnswer);
+} catch (error) {
+  console.error(
+    "Gemini unavailable. Returning RAG fallback:",
+    error.message
+  );
+
+return buildRAGFallbackAnswer(
+  resolvedQuestion,
+  retrievedMedicines,
+  userContext
+);
+}
+
+const geminiData = parseGeminiResponse(geminiRawAnswer);
+
 
   // STEP 7: GROQ INDEPENDENT VERIFICATION
   // (Groq only sees the medicine database, never the user's records)

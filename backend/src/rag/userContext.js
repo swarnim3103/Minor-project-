@@ -31,11 +31,60 @@ async function getUserContext(userId) {
       ).join('\n')
     : 'No active medicines on file.';
 
-  const rxText = rx.length
-    ? rx.map(r => `- ${fmt(r.prescription_date)}, Dr. ${r.doctor_name || 'unknown'}: ${(r.ai_summary || '').slice(0, 800)}`).join('\n')
-    : 'No prescription summaries on file.';
 
-  return { name: user?.name || 'User', medTable, rxText };
+const rxText = rx.length
+  ? rx.map((r, index) => {
+      let summary = {};
+
+      try {
+        summary = typeof r.ai_summary === "string"
+          ? JSON.parse(r.ai_summary)
+          : r.ai_summary || {};
+      } catch (error) {
+        console.error("Prescription summary parsing failed:", error.message);
+      }
+
+      const medications = Array.isArray(summary.medications)
+        ? summary.medications.map(m => `
+          Medicine: ${m.name || "Not recorded"}
+          Dosage: ${m.dosage || "Not recorded"}
+          Frequency: ${m.frequency || "Not recorded"}
+          Timing: ${m.timing || "Not recorded"}
+          Duration: ${m.duration || "Not recorded"}
+          Notes: ${m.notes || "None"}
+          Reading confidence: ${m.confidence || "Not recorded"}
+        `).join("\n")
+        : "No medication details available.";
+
+      const instructions = Array.isArray(summary.other_instructions)
+        ? summary.other_instructions.join("\n- ")
+        : "";
+
+      return `
+PRESCRIPTION ${index + 1}
+Doctor: ${r.doctor_name || "Unknown"}
+Prescription date: ${fmt(r.prescription_date)}
+Legibility: ${summary.legibility || "Not recorded"}
+
+MEDICATIONS:
+${medications}
+
+OTHER INSTRUCTIONS:
+${instructions || "None"}
+
+Unclear prescription: ${summary.unclear ? "Yes" : "No"}
+`;
+    }).join("\n-------------------------\n")
+  : "No completed prescription summaries on file.";
+
+
+return {
+  name: user?.name || "User",
+  medTable,
+  rxText,
+  medicines: meds,
+  prescriptions: rx
+};
 }
 
 module.exports = { getUserContext };
