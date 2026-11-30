@@ -1,7 +1,10 @@
-require('dotenv').config();
+const path = require('path');
+
+require('dotenv').config({
+    path: path.resolve(__dirname, '../../.env')
+});
 
 const pool = require('./db');
-
 async function migrate() {
   try {
     console.log('Starting database migration...');
@@ -291,7 +294,12 @@ if (!chatCols.some(c => c.Field === 'payload')) {
     console.log('Database migration completed successfully.');
 
   } catch (error) {
-    console.error('Migration failed:', error.message);
+    console.error("Migration failed!");
+    console.error("Error:", error);
+    console.error("Message:", error?.message);
+    console.error("Code:", error?.code);
+    console.error("Stack:", error?.stack);
+
   } finally {
     await pool.end();
   }
