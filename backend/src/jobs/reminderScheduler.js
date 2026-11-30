@@ -1,7 +1,7 @@
 const cron = require("node-cron");
 const pool = require("../config/db");
 const { triggerReminderCall } = require("../services/reminderService");
-
+let isRunning = false;
 // Get current date and time in India (IST)
 function getIndiaDateTime() {
   const formatter = new Intl.DateTimeFormat("en-CA", {
@@ -32,15 +32,20 @@ function getIndiaDateTime() {
   };
 }
 
-
 function startReminderScheduler() {
   cron.schedule("* * * * *", async () => {
+    if (isRunning) {
+      console.log("[Scheduler] Previous execution still running. Skipping.");
+      return;
+    }
+
+    isRunning = true;
     try {
       // Current time/date in India
       const indiaTime = getIndiaDateTime();
 
       console.log(
-        `[Scheduler] India time: ${indiaTime.date} ${indiaTime.time}`
+        `[Scheduler] India time: ${indiaTime.date} ${indiaTime.time}`,
       );
 
       /*
@@ -90,25 +95,20 @@ function startReminderScheduler() {
             )
           )
         `,
-        [
-          indiaTime.date,
-          indiaTime.minute,
-          indiaTime.date,
-        ]
+        [indiaTime.date, indiaTime.minute, indiaTime.date],
       );
 
-
       for (const reminder of dueReminders) {
-
-        /*
+        try {
+          /*
           Prevent duplicate calls.
 
           attempted_at is stored by MySQL in UTC,
           so convert it to IST before checking today's date.
         */
 
-        const [alreadyCalledToday] = await pool.query(
-          `
+          const [alreadyCalledToday] = await pool.query(
+            `
           SELECT id
           FROM reminder_logs
           WHERE reminder_id = ?
@@ -121,45 +121,44 @@ function startReminderScheduler() {
               )
             ) = ?
           `,
-          [
-            reminder.id,
-            indiaTime.date,
-          ]
-        );
-
-
-        if (alreadyCalledToday.length > 0) {
-          console.log(
-            `[Scheduler] Reminder ${reminder.id} already handled today.`
+            [reminder.id, indiaTime.date],
           );
 
-          continue;
+          if (alreadyCalledToday.length > 0) {
+            console.log(
+              `[Scheduler] Reminder ${reminder.id} already handled today.`,
+            );
+
+            continue;
+          }
+
+          console.log(
+            `[Scheduler] Triggering reminder ${reminder.id} | ` +
+              `frequency=${reminder.frequency} | ` +
+              `day=${reminder.day_of_week ?? "N/A"} | ` +
+              `time=${reminder.reminder_time}`,
+          );
+
+          await triggerReminderCall(reminder);
+        } catch (reminderError) {
+          console.error(
+            `[Scheduler] Failed for reminder ${reminder.id}:`,
+            reminderError,
+          );
         }
-
-
-        console.log(
-          `[Scheduler] Triggering reminder ${reminder.id} | ` +
-          `frequency=${reminder.frequency} | ` +
-          `day=${reminder.day_of_week ?? "N/A"} | ` +
-          `time=${reminder.reminder_time}`
-        );
-
-
-        await triggerReminderCall(reminder);
       }
-
     } catch (error) {
       console.error("[Scheduler] Error:", error);
+    } finally {
+      isRunning = false;
     }
   });
 
-
   console.log(
     "[Scheduler] Reminder scheduler started " +
-    "(checks every minute, timezone: Asia/Kolkata)."
+      "(checks every minute, timezone: Asia/Kolkata).",
   );
 }
-
 
 module.exports = {
   startReminderScheduler,
